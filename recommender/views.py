@@ -276,7 +276,27 @@ from django.shortcuts import render
 
 from django.core.paginator import Paginator
 from django.db import connection
+from django.shortcuts import render   
 from django.shortcuts import render
+from django.core.paginator import Paginator
+from django.db import connection
+
+from django.core.paginator import Paginator
+from django.db import connection
+from django.shortcuts import render
+
+from django.core.paginator import Paginator
+from django.db import connection
+from django.shortcuts import render
+
+from django.shortcuts import render
+from django.core.paginator import Paginator
+from django.db import connection
+from django.shortcuts import render, get_object_or_404
+from django.core.paginator import Paginator
+from django.db import connection
+from crmapp.models import customer_details
+from django.utils import timezone
 
 def recommendation_dashboard(request):
     filter_type = (request.GET.get("type") or "").strip().lower()
@@ -293,9 +313,9 @@ def recommendation_dashboard(request):
     algo = algo_map.get(algo_button)
     params = []
 
-    # -------------------------------
-    # SUBQUERY: rank product & service separately
-    # -------------------------------
+    # =========================================================
+    # SUBQUERY: Best product & service recommendation per customer
+    # =========================================================
     subquery = """
         SELECT *
         FROM (
@@ -325,12 +345,12 @@ def recommendation_dashboard(request):
 
     subquery += ") ranked WHERE rn = 1"
 
-    # -------------------------------
-    # MAIN QUERY: merge product + service into one row per customer
-    # -------------------------------
+    # =========================================================
+    # MAIN QUERY
+    # =========================================================
     sql = f"""
         SELECT
-            pr.customer_fk,
+            c.id AS customer_id,
             c.fullname,
             c.primarycontact,
             c.primaryemail,
@@ -340,39 +360,90 @@ def recommendation_dashboard(request):
                 c.soldtopartystate,
                 c.soldtopartypostal
             ) AS address,
-            lp.product_name AS purchase_product,
-            sp.quantity,
-            sp.price,
-            sm.service_date,
+
+            -- Last Product Purchase
+            lp.product_name,
+            lp.quantity,
+            lp.total_amount,
+            lp.purchased_at,
+
+            -- Last Service Purchase
+            ls.service_subject,
+            ls.total_charges,
+            ls.service_date,
+
+            -- Recommendations
             MAX(CASE WHEN pr.reco_channel = 'product' THEN rp.product_name END) AS recommended_product,
-            MAX(CASE WHEN pr.reco_channel = 'service' THEN sc.service_name END) AS recommended_service,
-            COALESCE(MAX(rp.category), MAX(sc.service_category)) AS category,
+            MAX(CASE WHEN pr.reco_channel = 'service' THEN srv.service_name END) AS recommended_service,
+            COALESCE(MAX(rp.category), MAX(srv.service_category)) AS category,
             MAX(pr.business_intent) AS business_intent,
             MAX(pr.algorithm_strategy) AS algorithm_strategy,
             MAX(pr.confidence_score) AS confidence_score
-        FROM ({subquery}) pr
-        LEFT JOIN crmapp_customer_details c ON c.id = pr.customer_fk
-        LEFT JOIN crmapp_service_management sm ON sm.customer_id = c.id
-        LEFT JOIN crmapp_serviceproduct sp ON sp.service_id = sm.id
-        LEFT JOIN crmapp_product lp ON lp.product_id = sp.product_id
+
+        FROM crmapp_customer_details c
+        LEFT JOIN ({subquery}) pr ON pr.customer_fk = c.id
+
+        -- Last Product Purchase (MySQL-compatible)
+        LEFT JOIN (
+            SELECT ph1.customer_int, ph1.product_name, ph1.quantity, ph1.total_amount, ph1.purchased_at
+            FROM crmapp_purchasehistory ph1
+            INNER JOIN (
+                SELECT customer_int, MAX(purchased_at) AS last_date
+                FROM crmapp_purchasehistory
+                WHERE purchase_type = 'product'
+                GROUP BY customer_int
+            ) ph2 ON ph1.customer_int = ph2.customer_int AND ph1.purchased_at = ph2.last_date
+            WHERE ph1.purchase_type = 'product'
+        ) lp ON lp.customer_int = c.id
+
+        -- Last Service Purchase (MySQL-compatible)
+        LEFT JOIN (
+            SELECT sm1.customer_id, sm1.service_subject, sm1.total_charges, sm1.service_date
+            FROM crmapp_service_management sm1
+            INNER JOIN (
+                SELECT customer_id, MAX(service_date) AS last_date
+                FROM crmapp_service_management
+                GROUP BY customer_id
+            ) sm2 ON sm1.customer_id = sm2.customer_id AND sm1.service_date = sm2.last_date
+        ) ls ON ls.customer_id = c.id
+
+        -- Recommended Items
         LEFT JOIN crmapp_product rp ON rp.product_id = pr.recommended_product_id
-        LEFT JOIN service_catalog sc ON sc.service_id = pr.recommended_service_id
+        LEFT JOIN service_catalog srv ON srv.service_id = pr.recommended_service_id
     """
 
+    # =========================================================
+    # SEARCH
+    # =========================================================
     if search:
         sql += """
             WHERE (
                 c.fullname LIKE %s
+                OR lp.product_name LIKE %s
+                OR ls.service_subject LIKE %s
                 OR rp.product_name LIKE %s
-                OR sc.service_name LIKE %s
+                OR srv.service_name LIKE %s
             )
         """
         like = f"%{search}%"
-        params.extend([like, like, like])
+        params.extend([like, like, like, like, like])
 
-    sql += " GROUP BY pr.customer_fk, c.fullname, c.primarycontact, c.primaryemail, address, lp.product_name, sp.quantity, sp.price, sm.service_date"
-    sql += " ORDER BY confidence_score DESC, sm.service_date DESC"
+    # =========================================================
+    # GROUP + ORDER
+    # =========================================================
+    sql += """
+        GROUP BY
+            c.id, c.fullname, c.primarycontact, c.primaryemail, address,
+            lp.product_name, lp.quantity, lp.total_amount, lp.purchased_at,
+            ls.service_subject, ls.total_charges, ls.service_date
+        ORDER BY
+            confidence_score DESC,
+            COALESCE(ls.service_date, lp.purchased_at) DESC
+    """
 
+    # =========================================================
+    # EXECUTE
+    # =========================================================
     with connection.cursor() as cursor:
         cursor.execute(sql, params)
         rows = cursor.fetchall()
@@ -383,16 +454,25 @@ def recommendation_dashboard(request):
         "phone": r[2],
         "email": r[3],
         "address": r[4] or "—",
-        "purchase_product": r[5] or "—",
-        "quantity": r[6] or "—",
-        "price": float(r[7]) if r[7] else "—",
-        "purchase_date": r[8],
-        "recommended_product": r[9] or "—",
-        "recommended_service": r[10] or "—",
-        "category": r[11] or "—",
-        "business_intent": r[12] or "—",
-        "algorithm_strategy": r[13] or "—",
-        "confidence_score": float(r[14]) if r[14] else 0,
+
+        # Last Product
+        "last_product": r[5] or "—",
+        "product_quantity": r[6] or "—",
+        "product_price": float(r[7]) if r[7] else "—",
+        "product_purchase_date": r[8],
+
+        # Last Service
+        "last_service_name": r[9] or "—",
+        "service_price": float(r[10]) if r[10] else "—",
+        "last_service_date": r[11],
+
+        # Recommendations
+        "recommended_product": r[12] or "—",
+        "recommended_service": r[13] or "—",
+        "category": r[14] or "—",
+        "business_intent": r[15] or "—",
+        "algorithm_strategy": r[16] or "—",
+        "confidence_score": float(r[17]) if r[17] else 0,
     } for r in rows]
 
     paginator = Paginator(recommendations, 15)

@@ -606,10 +606,8 @@ from django.views.decorators.csrf import csrf_exempt
 from django.http import JsonResponse
 from crmapp.models import SentMessageLog
 
-
 @csrf_exempt
 def rapbooster_webhook(request):
-
     try:
         payload = json.loads(request.body.decode("utf-8"))
     except Exception:
@@ -621,13 +619,10 @@ def rapbooster_webhook(request):
     if not message_id or not status:
         return JsonResponse({"error": "message_id and status required"}, status=400)
 
-    try:
-        msg = SentMessageLog.objects.get(message_id=message_id)
-    except SentMessageLog.DoesNotExist:
-        return JsonResponse({"error": "Message not found"}, status=404)
+    log = SentMessageLog.objects.get(message_id=message_id)
 
-    # Normalize statuses
     STATUS_MAP = {
+        "queued": "queued",
         "sent": "sent",
         "delivered": "delivered",
         "read": "read",
@@ -635,17 +630,39 @@ def rapbooster_webhook(request):
         "bounced": "failed"
     }
 
-    normalized_status = STATUS_MAP.get(status.lower(), status.lower())
+    normalized = STATUS_MAP.get(status.lower(), status.lower())
 
-    msg.status = normalized_status
-    msg.provider_response = payload
-    msg.save(update_fields=["status", "provider_response"])
+    log.delivery_status = normalized
+    if normalized in ["delivered", "read", "failed"]:
+        log.status = normalized
 
-    return JsonResponse({"ok": True})
+    log.provider_response = json.dumps(payload)
+    log.save(update_fields=["status", "delivery_status", "provider_response"])
+
+    return JsonResponse({"success": True})
 
 
 import json
-import uuid
+import uuid 
+import json
+from django.http import JsonResponse
+from django.views.decorators.csrf import csrf_exempt
+from crmapp.models import SentMessageLog, MessageTemplates, customer_details
+from recommender.rapbooster_api import (
+    send_whatsapp_message,
+    send_email_message
+)
+
+from django.http import JsonResponse
+from django.views.decorators.csrf import csrf_exempt
+import json
+from crmapp.models import SentMessageLog, MessageTemplates, customer_details
+from recommender.rapbooster_api import (
+    send_whatsapp_message,
+    send_email_message
+)
+
+import json
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from crmapp.models import SentMessageLog, MessageTemplates, customer_details
@@ -664,54 +681,42 @@ def send_message_api(request):
     except Exception:
         return JsonResponse({"sent": False, "error": "Invalid JSON"}, status=400)
 
-    # ------------------ REQUIRED FIELDS ------------------
     customer_id = data.get("customer_id")
     template_id = data.get("template_id")
     rendered_message = data.get("rendered_message") or data.get("message_body")
     subject = data.get("subject", "")
-    send_channel = data.get("send_channel", data.get("channel", "whatsapp")).lower()
+    send_channel = data.get("send_channel", "whatsapp").lower()
 
     if not customer_id or not rendered_message:
         return JsonResponse({"sent": False, "error": "Missing required fields"}, status=400)
 
-    if send_channel not in ["whatsapp", "email"]:
-        return JsonResponse({"sent": False, "error": "Invalid channel"}, status=400)
-
-    # ------------------ FETCH DB OBJECTS ------------------
     try:
         customer = customer_details.objects.get(id=customer_id)
     except customer_details.DoesNotExist:
         return JsonResponse({"sent": False, "error": "Customer not found"}, status=404)
 
-    template = None
-    if template_id:
-        template = MessageTemplates.objects.filter(id=template_id).first()
+    template = MessageTemplates.objects.filter(id=template_id).first() if template_id else None
 
     recipient = (
-        customer.primarycontact
-        if send_channel == "whatsapp"
+        customer.primarycontact if send_channel == "whatsapp"
         else customer.primaryemail
     )
 
     if not recipient:
-        return JsonResponse(
-            {"sent": False, "error": f"No recipient for {send_channel}"},
-            status=400
-        )
+        return JsonResponse({"sent": False, "error": "No recipient"}, status=400)
 
-    # ------------------ CREATE LOG FIRST ------------------
     log = SentMessageLog.objects.create(
-        template=template,
         customer=customer,
+        template=template,
         customer_name=customer.fullname,
         recipient=recipient,
         channel=send_channel,
         rendered_subject=subject,
         rendered_body=rendered_message,
         status="queued",
+        provider_response=""
     )
 
-    # ------------------ SEND MESSAGE ------------------
     try:
         if send_channel == "whatsapp":
             status, response, provider_id = send_whatsapp_message(
@@ -719,7 +724,7 @@ def send_message_api(request):
                 message=rendered_message,
                 customer_name=customer.fullname,
                 customer=customer,
-                template=template,
+                template=template
             )
         else:
             status, response, provider_id = send_email_message(
@@ -728,15 +733,14 @@ def send_message_api(request):
                 message=rendered_message,
                 customer_name=customer.fullname,
                 customer=customer,
-                template=template,
+                template=template
             )
     except Exception as e:
         log.status = "failed"
         log.provider_response = str(e)
-        log.save(update_fields=["status", "provider_response"])
+        log.save()
         return JsonResponse({"sent": False, "error": "Provider error"}, status=500)
 
-    # ------------------ UPDATE LOG ------------------
     log.status = status
     log.provider_response = json.dumps(response)
     log.message_id = provider_id or f"rb_{log.id}"
@@ -745,24 +749,19 @@ def send_message_api(request):
     return JsonResponse({
         "sent": True,
         "status": status,
-        "message_id": log.message_id,
+        "message_id": log.message_id
     })
 
 @csrf_exempt
 def message_status_api(request, message_id):
     try:
         log = SentMessageLog.objects.get(message_id=message_id)
-
         return JsonResponse({
             "success": True,
             "message_id": message_id,
             "status": log.status,
             "delivery_status": log.delivery_status or log.status,
-            "updated_at": log.updated_at
+            "updated_at": log.updated_at.isoformat() if log.updated_at else None
         })
-
     except SentMessageLog.DoesNotExist:
-        return JsonResponse({
-            "success": False,
-            "error": "Message not found"
-        }, status=404)
+        return JsonResponse({"success": False, "error": "Message not found"}, status=404)

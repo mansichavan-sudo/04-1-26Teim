@@ -46,8 +46,7 @@ def send_to_rapbooster(msg_log):
     # Optionally, set a fake message_id returned from RapBooster
     msg_log.message_id = f"MOCK_{msg_log.id}"
     msg_log.save(update_fields=["message_id"])
-
-
+ 
 def send_whatsapp_message(phone, message, customer_name,
                           customer=None, template=None):
 
@@ -60,21 +59,7 @@ def send_whatsapp_message(phone, message, customer_name,
             "status": "sent"
         }
 
-        log = SentMessageLog.objects.create(
-            template=template,
-            customer=customer,
-            customer_name=customer_name,
-            recipient=phone,
-            channel="whatsapp",
-            rendered_body=message,
-            rendered_subject="",
-            status="sent",
-            message_id=fake_response["message_id"],
-            provider_response=json.dumps(fake_response),
-            sent_at=timezone.now()
-        )
-
-        return log, fake_response
+        return "sent", fake_response, fake_response["message_id"]
 
     # 🔵 REAL API CALL
     payload = {
@@ -88,27 +73,12 @@ def send_whatsapp_message(phone, message, customer_name,
         response = requests.post(WHATSAPP_API, json=payload, timeout=10)
         resp_json = response.json()
     except Exception as e:
-        resp_json = {"error": str(e)}
-        response = None
+        return "failed", {"error": str(e)}, None
 
-    message_id = resp_json.get("message_id") or resp_json.get("id")
-    status = "sent" if response and response.status_code == 200 else "failed"
+    provider_id = resp_json.get("message_id") or resp_json.get("id")
+    status = "sent" if response.status_code == 200 else "failed"
 
-    log = SentMessageLog.objects.create(
-        template=template,
-        customer=customer,
-        customer_name=customer_name,
-        recipient=phone,
-        channel="whatsapp",
-        rendered_body=message,
-        rendered_subject="",
-        status=status,
-        message_id=message_id,
-        provider_response=json.dumps(resp_json),
-        sent_at=timezone.now()
-    )
-
-    return log, resp_json
+    return status, resp_json, provider_id
 
 
 # =========================================================
@@ -125,23 +95,8 @@ def send_email_message(email, subject, message, customer_name,
             "status": "sent"
         }
 
-        log = SentMessageLog.objects.create(
-            template=template,
-            customer=customer,
-            customer_name=customer_name,
-            recipient=email,
-            channel="email",
-            rendered_body=message,
-            rendered_subject=subject,
-            status="sent",
-            message_id=fake_response["message_id"],
-            provider_response=json.dumps(fake_response),
-            sent_at=timezone.now()
-        )
+        return "sent", fake_response, fake_response["message_id"]
 
-        return log, fake_response
-
-    # 🔵 REAL API CALL
     payload = {
         "apikey": API_KEY,
         "email": email,
@@ -154,27 +109,12 @@ def send_email_message(email, subject, message, customer_name,
         response = requests.post(EMAIL_API, json=payload, timeout=10)
         resp_json = response.json()
     except Exception as e:
-        resp_json = {"error": str(e)}
-        response = None
+        return "failed", {"error": str(e)}, None
 
-    message_id = resp_json.get("message_id") or resp_json.get("id")
-    status = "sent" if response and response.status_code == 200 else "failed"
+    provider_id = resp_json.get("message_id") or resp_json.get("id")
+    status = "sent" if response.status_code == 200 else "failed"
 
-    log = SentMessageLog.objects.create(
-        template=template,
-        customer=customer,
-        customer_name=customer_name,
-        recipient=email,
-        channel="email",
-        rendered_body=message,
-        rendered_subject=subject,
-        status=status,
-        message_id=message_id,
-        provider_response=json.dumps(resp_json),
-        sent_at=timezone.now()
-    )
-
-    return log, resp_json
+    return status, resp_json, provider_id
 
 
 # =========================================================
@@ -212,68 +152,53 @@ def check_message_status(message_id):
 from crmapp.models import SentMessageLog, MessageTemplates
 from crmapp.models import SentMessageLog, MessageTemplates
 
-
 def send_recommendation_message(
     customer,
     message,
-    channel="whatsapp",
-    subject=""
+    channel="whatsapp"
 ):
-    # Resolve template
+    """
+    Sends recommendation message to intended customer
+    via selected channel and logs delivery
+    """
+
+    # 🔹 Resolve active template
     template = MessageTemplates.objects.filter(
         message_type=channel,
         is_active=True
     ).first()
 
     if not template:
-        raise Exception("No active template")
+        raise Exception(f"No active template found for channel={channel}")
 
-    # Resolve recipient
+    # 🔹 Resolve recipient safely
     if channel == "whatsapp":
-        recipient = normalize_phone(customer.primarycontact)
-    else:
+        recipient = customer.primarycontact
+    elif channel == "email":
         recipient = customer.primaryemail
+    else:
+        raise Exception("Invalid channel")
 
     if not recipient:
-        raise Exception("Recipient missing")
+        raise Exception("Recipient missing for customer")
 
-    # 1️⃣ Create log FIRST (queued)
+    # 🔹 Create log FIRST (queued state) 
     log = SentMessageLog.objects.create(
-        customer=customer,
-        template=template,
-        recipient=recipient,
-        channel=channel,
-        rendered_subject=subject or template.subject,
-        rendered_body=message,
-        status="queued",
-        provider_response="{}",
-        delivery_status="queued"
-    )
+    template=template,
+    customer=customer,
+    customer_name=customer.fullname,
+    recipient=recipient,
+    channel=channel,
+    rendered_subject=template.subject or "",
+    rendered_body=message,
+    status="queued",
 
-    # 2️⃣ MOCK MODE
-    if MOCK_RAPBOOSTER:
-        log.status = "sent"
-        log.delivery_status = "delivered"
-        log.message_id = f"MOCK_{log.id}"
-        log.save()
+    # ✅ REQUIRED FIELDS
+    provider_response="{}",
+    delivery_status="queued",
+    delivery_payload="{}",
+)
 
-        return 200, {"mock": True}, log.message_id
 
-    # 3️⃣ REAL API
-    payload = {
-        "apikey": API_KEY,
-        "phone": recipient,
-        "message": message,
-        "customer_name": customer.fullname
-    }
-
-    response = requests.post(WHATSAPP_API, json=payload, timeout=10)
-    resp_json = response.json()
-
-    log.message_id = resp_json.get("message_id")
-    log.status = "sent" if response.status_code in (200, 201, 202) else "failed"
-    log.delivery_status = log.status
-    log.provider_response = json.dumps(resp_json)
-    log.save()
-
-    return response.status_code, resp_json, log.message_id
+    # 🔹 (Later: actual RapBooster send will update this)
+    return log, {"status": "queued"}

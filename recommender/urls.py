@@ -113,6 +113,8 @@ urlpatterns = [
 ),
 
 
+ path("api/webhooks/rapbooster/", rapbooster_webhook, name="rapbooster_webhook"),
+
 
 
     # ======================================

@@ -993,7 +993,7 @@ class SentMessageLog(models.Model):
 
     provider_response = models.TextField(blank=True, null=True)
     error_message = models.TextField(null=True, blank=True)
-
+    retry_count = models.IntegerField(default=0)  
     created_at = models.DateTimeField(auto_now_add=True)
     sent_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)

@@ -208,6 +208,12 @@
 
         <button class="btn btn-success mt-3 w-100" onclick="openSendModal()">Send to Customer</button>
         <div class="modal fade" id="sendConfirmModal" tabindex="-1">
+            <!-- Inside sendConfirmModal -->
+<div class="mt-2">
+    <strong>Delivery Status:</strong>
+    <span id="modalMessageStatus">Pending ⏳</span>
+</div>
+
   <div class="modal-dialog modal-lg modal-dialog-centered">
     <div class="modal-content">
 
@@ -233,6 +239,17 @@
         <button class="btn btn-success"
                 onclick="confirmSend()">Send Now</button>
       </div>
+      <!-- Bootstrap Toast container -->
+<div class="position-fixed top-0 end-0 p-3" style="z-index: 1100;">
+    <div id="deliveryToast" class="toast" role="alert" aria-live="assertive" aria-atomic="true">
+        <div class="toast-header">
+            <strong class="me-auto">Message Status</strong>
+            <button type="button" class="btn-close" data-bs-dismiss="toast" aria-label="Close"></button>
+        </div>
+        <div class="toast-body" id="toastBody"></div>
+    </div>
+</div>
+
 
     </div>
   </div>
@@ -802,19 +819,103 @@ function openSendModal() {
     ).show();
 }
 
-let statusPoller = null;
-async function confirmSend() {
+// ==========================
+// Helper: show bootstrap toast
+// ==========================
+function showToast(message, type = "info") {
+    const toastEl = document.getElementById("deliveryToast");
+    const body = document.getElementById("toastBody");
 
-    const sendBtn =
-        document.querySelector("#sendConfirmModal .btn-success");
+    body.textContent = message;
+
+    const toast = new bootstrap.Toast(toastEl);
+    
+    // Change toast header color based on type
+    toastEl.classList.remove("bg-info", "bg-success", "bg-danger");
+    if (type === "success") toastEl.classList.add("bg-success");
+    else if (type === "error") toastEl.classList.add("bg-danger");
+    else toastEl.classList.add("bg-info");
+
+    toast.show();
+}
+
+// ==========================
+// Poll message status until delivered/read/failed
+// ==========================    
+function showDeliveryToast(messageId, status) {
+    const toastEl = document.getElementById("deliveryToast");
+    const toastBody = document.getElementById("toastBody");
+    
+    toastBody.textContent = `Message ${messageId} is now ${status.toUpperCase()}`;
+    
+    const toast = new bootstrap.Toast(toastEl);
+    toast.show();
+}
+
+function startStatusPolling(messageId) {
+    let attempts = 0;
+
+    const poller = setInterval(async () => {
+        attempts++;
+
+        try {
+            const res = await fetch(`/api/message-status/${messageId}/`);
+            const data = await res.json();
+
+            if (!data.success) throw new Error("Message not found");
+
+            // Update modal and status box
+            document.getElementById("modalMessageStatus").textContent = data.delivery_status;
+            document.getElementById("deliveryStatusBox").style.display = "block";
+            document.getElementById("deliveryStatusText").textContent = data.delivery_status;
+
+            // Show toast
+            showDeliveryToast(messageId, data.delivery_status);
+
+            // Stop polling if delivered, read, or failed
+            if (["delivered", "read", "failed"].includes(data.delivery_status) || attempts > 10) {
+    clearInterval(poller);
+
+    // Update modal & toast
+    document.getElementById("modalMessageStatus").textContent = data.delivery_status;
+    document.getElementById("deliveryStatusText").textContent = data.delivery_status;
+    document.getElementById("deliveryStatusBox").style.display = "block";
+
+    const toastBody = document.getElementById("toastBody");
+    toastBody.textContent = `Message ${data.delivery_status} ✅`;
+    const toastEl = new bootstrap.Toast(document.getElementById("deliveryToast"));
+    toastEl.show();
+}
+
+        } catch (e) {
+            console.error("Polling failed", e);
+            clearInterval(poller);
+        }
+
+    }, 3000);
+}
+
+
+function showToast(message) {
+    const toastEl = document.getElementById("deliveryToast");
+    const toastBody = document.getElementById("toastBody");
+    if (!toastEl || !toastBody) return;
+
+    toastBody.textContent = message;
+    const toast = new bootstrap.Toast(toastEl, { delay: 3000 });
+    toast.show();
+}
+
+// ==========================
+// Confirm send handler
+// ==========================  
+async function confirmSend() {
+    const sendBtn = document.querySelector("#sendConfirmModal .btn-success");
     sendBtn.disabled = true;
     sendBtn.textContent = "Sending...";
 
-    const templateOpt =
-        document.getElementById("messageTemplate").selectedOptions[0];
-    const customerOpt =
-        document.getElementById("customerDropdown").selectedOptions[0];
-
+    const templateOpt = document.getElementById("messageTemplate").selectedOptions[0];
+    const customerOpt = document.getElementById("customerDropdown").selectedOptions[0];
     const bodyEl = document.getElementById("confirmBody");
 
     const phone = customerOpt.dataset.phone;
@@ -824,7 +925,8 @@ async function confirmSend() {
         customer_id: customerOpt.value,
         template_id: templateOpt.value || null,
         send_channel: bodyEl.dataset.channel,
-        message_body: bodyEl.dataset.finalMessage
+        message_body: bodyEl.dataset.finalMessage,
+        subject: document.getElementById("emailSubject").value || ""
     };
 
     // Frontend validation
@@ -852,24 +954,17 @@ async function confirmSend() {
             body: JSON.stringify(payload)
         });
 
-        let data;
-        try {
-            data = await res.json();
-        } catch {
-            throw { error: "Invalid server response" };
-        }
+        let data = await res.json();
 
-        if (!res.ok || !data.sent) {
-            throw data;
-        }
+        if (!res.ok || !data.sent) throw data;
+
+        // Hide modal after sending
+        bootstrap.Modal.getInstance(document.getElementById("sendConfirmModal")).hide();
 
         alert("Message queued successfully 🚀");
 
-        bootstrap.Modal
-            .getInstance(document.getElementById("sendConfirmModal"))
-            .hide();
-
         if (data.message_id) {
+            // ✅ Start polling automatically
             startStatusPolling(data.message_id);
         }
 
@@ -882,30 +977,6 @@ async function confirmSend() {
     }
 }
 
-function startStatusPolling(messageId) {
-    let attempts = 0;
-
-    const poller = setInterval(async () => {
-        attempts++;
-
-        try {
-            const res = await fetch(`/api/message-status/${messageId}/`);
-            const data = await res.json();
-
-            console.log("Status update:", data);
-
-            if (data.delivery_status === "read" || attempts > 10) {
-                clearInterval(poller);
-                alert(`Message ${data.delivery_status} ✅`);
-            }
-
-        } catch (e) {
-            console.error("Polling failed", e);
-            clearInterval(poller);
-        }
-
-    }, 3000);
-}
 
 /* --------------------------------------------------
    CSRF

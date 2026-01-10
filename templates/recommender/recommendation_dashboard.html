@@ -1,3 +1,4 @@
+
 {% load static %}
 <!DOCTYPE html>
 <html lang="en">
@@ -88,84 +89,111 @@
     <div class="card shadow p-4">
         <table class="table table-striped table-bordered">
             <thead class="table-light">
-            <tr>
-                <th>Customer ID</th>
-                <th>Customer</th>
-                <th>Phone</th>
-                <th>Email</th>
-                <th>Address</th>
+<tr>
+    <th>Customer ID</th>
+    <th>Customer</th>
+    <th>Phone</th>
+    <th>Email</th>
+    <th>Address</th>
 
-                <th colspan="4" class="text-center">Purchase History (Latest)</th>
+    <!-- Last Product Purchase -->
+    <th colspan="4" class="text-center">Last Product Purchase</th>
 
-                <th>Recommended Product</th>
-                <th>Recommended Service</th>
-                <th>Category</th>
-                <th>Business Intent</th>
-                <th>Action</th>
-            </tr>
-            <tr class="table-light">
-                <th colspan="5"></th>
-                <th>Product</th>
-                <th>Qty</th>
-                <th>Price</th>
-                <th>Date</th>
-                <th colspan="6"></th>
-            </tr>
-            </thead>
+    <!-- Last Service Purchase -->
+    <th colspan="3" class="text-center">Last Service Purchase</th>
+
+    <!-- Recommendations -->
+    <th>Recommended Product</th>
+    <th>Recommended Service</th>
+    <th>Category</th>
+    <th>Business Intent</th>
+    <th>Action</th>
+</tr>
+<tr class="table-light">
+    <th colspan="5"></th>
+
+    <!-- Product columns -->
+    <th>Product</th>
+    <th>Qty</th>
+    <th>Price</th>
+    <th>Date</th>
+
+    <!-- Service columns -->
+    <th>Service</th>
+    <th>Price</th>
+    <th>Date</th>
+
+    <th colspan="6"></th>
+</tr>
+</thead>
 
             <tbody>
-            {% for rec in page_obj %}
-                <tr>
-                    <td>{{ rec.customer_id }}</td>
-                    <td>{{ rec.customer_name }}</td>
-                    <td>{{ rec.phone }}</td>
-                    <td>{{ rec.email }}</td>
-                    <td>{{ rec.address }}</td>
+{% for rec in page_obj %}
+<tr>
+    <!-- Customer Info -->
+    <td>{{ rec.customer_id }}</td>
+    <td>{{ rec.customer_name }}</td>
+    <td>{{ rec.phone }}</td>
+    <td>{{ rec.email }}</td>
+    <td>{{ rec.address }}</td>
 
-                    <td>{{ rec.purchase_product|default:"—" }}</td>
-                    <td>{{ rec.quantity|default:"—" }}</td>
-                    <td>{{ rec.price|default:"—" }}</td>
-                    <td>
-                        {% if rec.purchase_date %}
-                            {{ rec.purchase_date|date:"d-m-Y" }}
-                        {% else %}
-                            —
-                        {% endif %}
-                    </td>
+    <!-- Last Product Purchase -->
+    <td>{{ rec.last_product|default:"—" }}</td>
+    <td>{{ rec.product_quantity|default:"—" }}</td>
+    <td>{{ rec.product_price|default:"—" }}</td>
+    <td>
+        {% if rec.product_purchase_date %}
+            {{ rec.product_purchase_date|date:"d-m-Y" }}
+        {% else %}
+            —
+        {% endif %}
+    </td>
 
-                    <td>{{ rec.recommended_product|default:"—" }}</td>
-                    <td>{{ rec.recommended_service|default:"—" }}</td>
-                    <td>{{ rec.category|default:"—" }}</td>
-                   <td class="text-capitalize">{{ rec.business_intent }}</td>
+    <!-- Last Service Purchase -->
+    <td>{{ rec.last_service_name|default:"—" }}</td>
+    <td>{{ rec.service_price|default:"—" }}</td>
+    <td>
+        {% if rec.last_service_date %}
+            {{ rec.last_service_date|date:"d-m-Y" }}
+        {% else %}
+            —
+        {% endif %}
+    </td>
 
+    <!-- Recommendations -->
+    <td>{{ rec.recommended_product|default:"—" }}</td>
+    <td>{{ rec.recommended_service|default:"—" }}</td>
+    <td>{{ rec.category|default:"—" }}</td>
+    <td class="text-capitalize">{{ rec.business_intent|default:"—" }}</td>
 
-                   <td class="action-icons text-center">
-    {% if rec.phone %}
-        <a href="https://wa.me/{{ rec.phone }}" target="_blank" title="WhatsApp">
-            <i class="bi bi-whatsapp text-success"></i>
-        </a>
-    {% else %}
-        <i class="bi bi-whatsapp text-muted"></i>
-    {% endif %}
+    <!-- Actions -->
+    <td class="action-icons text-center">
+        {% if rec.phone %}
+            <a href="https://wa.me/{{ rec.phone }}" target="_blank" title="WhatsApp">
+                <i class="bi bi-whatsapp text-success"></i>
+            </a>
+        {% else %}
+            <i class="bi bi-whatsapp text-muted"></i>
+        {% endif %}
 
-    {% if rec.email %}
-        <a href="mailto:{{ rec.email }}" title="Email">
-            <i class="bi bi-envelope-fill text-primary"></i>
-        </a>
-    {% else %}
-        <i class="bi bi-envelope-fill text-muted"></i>
-    {% endif %}
-</td>
+        {% if rec.email %}
+            <a href="mailto:{{ rec.email }}" title="Email">
+                <i class="bi bi-envelope-fill text-primary"></i>
+            </a>
+        {% else %}
+            <i class="bi bi-envelope-fill text-muted"></i>
+        {% endif %}
+    </td>
+</tr>
+{% empty %}
+<tr>
+    <td colspan="15" class="text-center text-muted">
+        No recommendations found
+    </td>
+</tr>
+{% endfor %}
+</tbody>
 
-                </tr>
-            {% empty %}
-                <tr>
-                    <td colspan="15" class="text-center text-muted">
-                        No recommendations found
-                    </td>
-                </tr>
-            {% endfor %}
-            </tbody>
         </table>
 
         <!-- ================= PAGINATION ================= -->
@@ -203,3 +231,4 @@
 </div>
 </body>
 </html>
+
